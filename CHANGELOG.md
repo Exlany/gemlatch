@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.11 (2026-12-20)
+
+- Release the shared-space slot reconciliation and read-only parallel admission changes. / 正式发布共享空间槽位对账和只读任务并发补位。
+
 ## 0.8.10 (2026-12-20)
 
 - Reconcile a missing task tab while other tasks are still using the same ego space. / 同一 ego 空间仍有在途任务时，可只读确认已消失的目标并释放其槽位。
