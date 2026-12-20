@@ -22,7 +22,9 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, pathlib, tomllib
-          version = tomllib.loads(pathlib.Path('Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+          manifest = tomllib.loads(pathlib.Path('Cargo.toml').read_text(encoding='utf-8'))
+          package_version = manifest['package']['version']
+          version = manifest['workspace']['package']['version'] if package_version == {'workspace': True} else package_version
           tag = os.environ['GITHUB_REF_NAME']
           assert tag == f'v{version}', 'tag and Cargo version differ'
           assert version in pathlib.Path('CHANGELOG.md').read_text(encoding='utf-8'), 'version missing from changelog'

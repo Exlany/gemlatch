@@ -1,10 +1,11 @@
 [package]
 name = "gemlatch"
-version = "0.8.1"
-edition = "2024"
-rust-version = "1.96"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "Turn Gemini Web into your local Coding Agent and a native Antigravity Subagent — single-binary Rust Streamable HTTP MCP gateway with closed-loop delegation, workspace hot-switch, atomic patches, and rollback."
-license = "GPL-3.0-only"
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
 keywords = ["mcp", "gemini", "antigravity", "subagent", "coding-agent"]
 categories = ["command-line-utilities", "development-tools"]
@@ -12,6 +13,13 @@ categories = ["command-line-utilities", "development-tools"]
 [workspace]
 members = ["."]
 resolver = "3"
+
+[workspace.package]
+version = "0.8.1"
+edition = "2024"
+rust-version = "1.96"
+license = "GPL-3.0-only"
+repository = "https://github.com/DicSeek/gemlatch"
 
 [profile.dev]
 debug = "line-tables-only"
@@ -24,6 +32,7 @@ strip = true
 lto = "thin"
 
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 axum = "0.8.9"
 base64 = "0.23.1"
 jiff = "1.0.3"
@@ -32,7 +41,6 @@ globset = "0.4.22"
 grep-regex = "0.1.15"
 grep-searcher = "0.1.18"
 ignore = "0.4.35"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 quote = "1.0.47"
 rand = "0.10.4"
