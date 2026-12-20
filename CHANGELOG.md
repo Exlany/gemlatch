@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.10 (2026-12-20)
+
+- Reconcile a missing task tab while other tasks are still using the same ego space. / 同一 ego 空间仍有在途任务时，可只读确认已消失的目标并释放其槽位。
+
 ## 0.8.9 (2026-12-20)
 
 - Reconcile closed ego task pages before admitting new slots and during background review. / 新任务准入和后台复核都会对账已关闭页面的槽位。
