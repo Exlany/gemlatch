@@ -15,6 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64")
 
 
+def cargo_version() -> str:
+    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    version = manifest["package"]["version"]
+    if version == {"workspace": True}:
+        version = manifest["workspace"]["package"]["version"]
+    if not isinstance(version, str):
+        raise SystemExit("Cargo package version must resolve to a string")
+    return version
+
+
 def source_state():
     sha = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, encoding="utf-8", errors="replace"
@@ -33,7 +43,7 @@ def main():
     parser.add_argument("--tag", required=True)
     parser.add_argument("--output", type=Path, default=Path("dist"))
     args = parser.parse_args()
-    version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    version = cargo_version()
     if args.tag != f"v{version}":
         raise SystemExit(f"Tag {args.tag!r} does not match Cargo version v{version}")
     binary_version = subprocess.check_output(
@@ -80,7 +90,7 @@ def main():
         extracted = unpacked / name
         if windows:
             subprocess.run([
-                'powershell', '-NoProfile', '-File', str(ROOT / 'tests/startup_health.ps1'),
+                'pwsh', '-NoProfile', '-File', str(ROOT / 'tests/startup_health.ps1'),
                 '-StartupScript', str(extracted / 'scripts/start.ps1'),
             ], check=True)
         # Run outside the source checkout; explicitly use only shipped config.

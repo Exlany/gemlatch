@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.3 (2026-12-20)
+
+- Use the workspace Cargo version during release packaging. / 打包时读取 Cargo 工作区版本。
+
 ## 0.8.2 (2026-12-20)
 
 - Wait for persisted approval card details and an idle recovered conversation in the release regression tests. / 发布回归等待审批卡详情落盘和原会话空闲后再检查。
