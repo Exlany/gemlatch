@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.4 (2026-12-20)
+
+- Keep worker heartbeats responsive during concurrent worktree checkout and preserve the original task ID when registration cannot be confirmed. / 并发检出时保持心跳畅通，注册未确认时保留原任务 ID。
+
 ## 0.8.3 (2026-12-20)
 
 - Use the workspace Cargo version during release packaging. / 打包时读取 Cargo 工作区版本。
