@@ -1,5 +1,10 @@
 # Changelog / 更新说明
 
+## 0.8.13 (2026-12-20)
+
+- Deliver isolated tasks by verified Git commit with a caller-supplied title. / 隔离任务支持按指定标题提交并交付。
+- Preserve complete large patches and reconcile expired leases after interrupted checkout cleanup. / 保留完整大补丁并回收清理中断后残留的过期租约。
+
 ## 0.8.12 (2026-12-20)
 
 - Run macOS tests and packaging on the pinned GitHub-hosted macOS 15 ARM64 image. / macOS 回归和打包固定使用 GitHub 的 macOS 15 ARM64 构建机。
