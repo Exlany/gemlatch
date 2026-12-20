@@ -5,6 +5,7 @@
 - Resume original Gemini tasks after delayed receipts or explicit one-time approval. / 慢回执或单次审批后续接原任务。
 - Track account and model quota observations and refresh the quota view on demand. / 分账号及模型记录额度，按需刷新额度页面。
 - Recheck owned tabs for cleanup across restarts. Keep tabs needed for recovery or user action. / 持久化复查自建标签，保留需续接或待人工处理的页面。
+- Verify external delivery patches before closing an eligible original tab and add bilingual setup and upgrade instructions. / 核验外部交付补丁后收尾原标签，并补齐中英文上手和更新说明。
 - Reject writes from finished tasks and prevent Windows console flashes during ego background calls. / 阻止终态任务写入，修复 Windows 后台调用闪窗。
 
 ## 0.8.0 (2026-12-17)
