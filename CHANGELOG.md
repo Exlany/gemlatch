@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.8 (2026-12-20)
+
+- Release the original ego page and slot when an approval task is already terminal and the saved outcome and page checks pass. Keep the page for ongoing approvals. / 审批任务已进入终态，且成果落盘和原页核对通过后，回收原页和槽位。仍有效的审批继续保留原页。
+
 ## 0.8.7 (2026-12-20)
 
 - Keep the page slot until the original target and any remaining starter blank have been cleared. / 原目标及残余空白页清理后再释放槽位。
