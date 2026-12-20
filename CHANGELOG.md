@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.5 (2026-12-20)
+
+- Renew registered workers while other tasks finalize. Retain incomplete Git checkouts separately from active leases. / 其他任务收尾时继续续报心跳，将未完成检出和活跃租约分开。
+
 ## 0.8.4 (2026-12-20)
 
 - Keep worker heartbeats responsive during concurrent worktree checkout and preserve the original task ID when registration cannot be confirmed. / 并发检出时保持心跳畅通，注册未确认时保留原任务 ID。
