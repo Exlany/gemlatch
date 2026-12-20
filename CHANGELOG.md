@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.6 (2026-12-20)
+
+- Reserve ego page slots before creating task pages. Review finished targets without handing unclosed conversations to the user. / 创建任务页前预留槽位，收尾时复查原目标，未关闭的任务页保留归属。
+
 ## 0.8.5 (2026-12-20)
 
 - Renew registered workers while other tasks finalize. Retain incomplete Git checkouts separately from active leases. / 其他任务收尾时继续续报心跳，将未完成检出和活跃租约分开。
