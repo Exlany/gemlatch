@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.2 (2026-12-20)
+
+- Wait for persisted approval card details and an idle recovered conversation in the release regression tests. / 发布回归等待审批卡详情落盘和原会话空闲后再检查。
+
 ## 0.8.1 (2026-12-20)
 
 - Resume original Gemini tasks after delayed receipts or explicit one-time approval. / 慢回执或单次审批后续接原任务。
