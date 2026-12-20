@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.7 (2026-12-20)
+
+- Keep the page slot until the original target and any remaining starter blank have been cleared. / 原目标及残余空白页清理后再释放槽位。
+
 ## 0.8.6 (2026-12-20)
 
 - Reserve ego page slots before creating task pages. Review finished targets without handing unclosed conversations to the user. / 创建任务页前预留槽位，收尾时复查原目标，未关闭的任务页保留归属。
