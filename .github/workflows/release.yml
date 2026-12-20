@@ -48,7 +48,7 @@ jobs:
             platform: linux-x86_64
             binary: target/x86_64-unknown-linux-musl/release/gemlatch
             target: x86_64-unknown-linux-musl
-          - os: macos-latest
+          - os: macos-15
             platform: macos-aarch64
             binary: target/aarch64-apple-darwin/release/gemlatch
             target: aarch64-apple-darwin

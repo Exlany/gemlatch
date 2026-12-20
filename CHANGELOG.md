@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.12 (2026-12-20)
+
+- Run macOS tests and packaging on the pinned GitHub-hosted macOS 15 ARM64 image. / macOS 回归和打包固定使用 GitHub 的 macOS 15 ARM64 构建机。
+
 ## 0.8.11 (2026-12-20)
 
 - Release the shared-space slot reconciliation and read-only parallel admission changes. / 正式发布共享空间槽位对账和只读任务并发补位。
