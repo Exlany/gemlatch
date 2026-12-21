@@ -1,30 +1,43 @@
 name: Release
+run-name: Release ${{ github.ref_name }}
 
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: gemlatch-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
-  quality:
-    uses: ./.github/workflows/quality.yml
-
   version:
     runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
     steps:
+      - name: Validate the requested ref
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Pin the source commit
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Bind tag to Cargo version, changelog and release notes
         run: |
           python3 - <<'PY'
           import os, pathlib
           from scripts.release_archive import cargo_version
           version = cargo_version()
-          tag = os.environ['GITHUB_REF_NAME']
+          tag = os.environ['RELEASE_TAG']
           assert tag == f'v{version}', 'tag and Cargo version differ'
           assert version in pathlib.Path('CHANGELOG.md').read_text(encoding='utf-8'), 'version missing from changelog'
           notes = pathlib.Path('.github') / f'RELEASE_NOTES_{tag}.md'
@@ -32,6 +45,12 @@ jobs:
           lines = notes.read_text(encoding='utf-8').splitlines()
           assert lines and lines[0].strip() == f'# GemLatch {tag}', 'release notes heading and tag differ'
           PY
+
+  quality:
+    needs: version
+    uses: ./.github/workflows/quality.yml
+    with:
+      source_sha: ${{ needs.version.outputs.source_sha }}
 
   build:
     name: verified archive (${{ matrix.platform }})
@@ -54,6 +73,8 @@ jobs:
             target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.version.outputs.source_sha }}
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -96,16 +117,17 @@ jobs:
           BINARY: ${{ matrix.binary }}
           PLATFORM: ${{ matrix.platform }}
         shell: bash
-        run: python scripts/release_archive.py --platform "$PLATFORM" --binary "$BINARY" --tag "$GITHUB_REF_NAME"
+        run: python scripts/release_archive.py --platform "$PLATFORM" --binary "$BINARY" --tag "$RELEASE_TAG"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: verified-${{ matrix.platform }}
           path: dist/*
           if-no-files-found: error
+          retention-days: 7
 
   publish:
     name: publish GitHub Release
-    needs: [quality, version, build]
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -113,13 +135,19 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ github.ref_name }}
+      - name: Confirm the release tag still identifies the verified commit
+        env:
+          EXPECTED_SHA: ${{ needs.version.outputs.source_sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: verified-*
           path: dist
           merge-multiple: true
       - name: Verify exact archives and generate checksums
-        run: python3 scripts/verify_release_receipts.py dist "$(git rev-parse HEAD)" "$GITHUB_REF_NAME"
+        run: python3 scripts/verify_release_receipts.py dist "$(git rev-parse HEAD)" "$RELEASE_TAG"
       - uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
         with:
           subject-path: |
@@ -128,6 +156,8 @@ jobs:
             dist/SHA256SUMS.txt
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          tag_name: ${{ github.ref_name }}
+          draft: false
           body_path: .github/RELEASE_NOTES_${{ github.ref_name }}.md
           files: |
             dist/*.zip

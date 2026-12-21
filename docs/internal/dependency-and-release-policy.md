@@ -1,9 +1,19 @@
 # Dependency and release policy
 
-The quality workflow runs the same checks for pull requests and release tags:
-three-platform Rust tests and isolated HTTP smoke, formatting and Clippy,
-JavaScript fixtures, Rust 1.96 all-target compilation, and dependency policy.
-The `required-quality` job succeeds only when every prerequisite succeeds.
+Pull requests that change browser fixtures, packaging scripts or workflows run
+lightweight checks on one Linux runner. Pushes and scheduled checks do not start
+Rust builds. A release is built only when a maintainer starts the Release
+workflow on the existing version tag:
+
+```sh
+gh workflow run release.yml --ref vX.Y.Z
+```
+
+At dispatch, the workflow checks the tag and Cargo version and pins the source
+commit. It runs the Rust tests on Windows, Linux and macOS, uses Clippy at the
+MSRV for all-target validation, and runs the dependency and browser checks. The
+verified release archives carry the native startup and MCP smoke tests. The
+`required-quality` job verifies each check required for its workflow.
 
 Release archives are assembled and extracted on their native platforms. The
 extracted executable runs HTTP/MCP smoke with the extracted allowlist in a
@@ -13,7 +23,7 @@ cleanliness includes tracked, staged and non-ignored untracked files before and
 after archive verification; a changed HEAD aborts verification. Publishing
 requires an explicit `source_dirty: false` and verifies all three
 receipts and archive bytes without repackaging, then produces SHA256SUMS and
-provenance attestations. These changes do not themselves publish a release.
+provenance attestations.
 
 ## Repository activation
 
@@ -32,8 +42,8 @@ are preserved. Activation is pending until that prerequisite is satisfied.
 and yanked versions. `.github/dependency-exceptions.json` is empty by default.
 Any exception must name an advisory (or `yanked:crate@version`), an owner, a
 reason, an expiry date and a removal condition. Expired or incomplete exceptions
-fail validation. Scheduled checks also resolve dependencies from scratch and
-compile all targets in a disposable copy; the committed lockfile is untouched.
+fail validation. Fresh resolution is available locally with `scripts/dependency_policy.py --fresh-resolution`.
+It uses a disposable copy and leaves the committed lockfile untouched.
 Dependabot checks Cargo and pinned GitHub Actions weekly.
 
 The 0.6.6 implementation raises serde_json's minimum to 1.0.157, fixing
