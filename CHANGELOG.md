@@ -1,5 +1,12 @@
 # Changelog / 更新说明
 
+## 0.8.15 (2026-12-21)
+
+- Save verified task changes before closing the exact Gemini tab, including after an approval reply. / 先保存已核实的任务改动，再关闭对应 Gemini 标签，兼容审批回显。
+- Keep chat history by default. Add opt-in deletion for a completed task in its own new conversation. / 默认保留聊天历史，可选择删除任务自建且已完成的新会话。
+- Reconcile slow Git checkouts and distinguish page submission, worker claim, and formal delivery. / 对账慢速 Git 检出，分别记录已发送、已领取和正式交付。
+- Resume the original task after manual browser verification and improve parallel batch recovery. / 人工验证后续接原任务，并改进并发批次恢复。
+
 ## 0.8.14 (2026-12-20)
 
 - Deliver isolated tasks by verified Git commit with a caller-supplied title. / 隔离任务支持按指定标题提交并交付。
