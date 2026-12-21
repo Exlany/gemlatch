@@ -6,7 +6,7 @@ Rust builds. A release is built only when a maintainer starts the Release
 workflow on the existing version tag:
 
 ```sh
-gh workflow run release.yml --ref vX.Y.Z
+gh workflow run release.yml --ref main -f tag=vX.Y.Z
 ```
 
 At dispatch, the workflow checks the tag and Cargo version and pins the source
@@ -22,8 +22,8 @@ SHA, tag, archive checksum, source cleanliness and smoke outcome. Source
 cleanliness includes tracked, staged and non-ignored untracked files before and
 after archive verification; a changed HEAD aborts verification. Publishing
 requires an explicit `source_dirty: false` and verifies all three
-receipts and archive bytes without repackaging, then produces SHA256SUMS and
-provenance attestations.
+receipts and archive bytes without repackaging, then publishes SHA256SUMS and
+attests the archives, checksums and source receipts.
 
 ## Repository activation
 

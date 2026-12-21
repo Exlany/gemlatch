@@ -1,36 +1,53 @@
 name: Release
-run-name: Release ${{ github.ref_name }}
+run-name: Release ${{ inputs.tag || github.ref_name }}
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag when dispatching from the default branch
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: gemlatch-release-${{ github.ref_name }}
+  group: gemlatch-release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
-  RELEASE_TAG: ${{ github.ref_name }}
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       source_sha: ${{ steps.source.outputs.sha }}
     steps:
       - name: Validate the requested ref
+        env:
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
         run: |
-          test "$GITHUB_REF_TYPE" = tag
           [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+          else
+            test "$GITHUB_REF" = "$DEFAULT_REF"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.sha }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Pin the source commit
         id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          sha="$(git rev-parse HEAD)"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$sha" = "$GITHUB_SHA"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Bind tag to Cargo version, changelog and release notes
         run: |
           python3 - <<'PY'
@@ -56,6 +73,7 @@ jobs:
     name: verified archive (${{ matrix.platform }})
     needs: [quality, version]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -129,6 +147,7 @@ jobs:
     name: publish GitHub Release
     needs: [version, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       id-token: write
@@ -136,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: refs/tags/${{ github.ref_name }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Confirm the release tag still identifies the verified commit
         env:
           EXPECTED_SHA: ${{ needs.version.outputs.source_sha }}
@@ -154,13 +173,16 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
             dist/SHA256SUMS.txt
+            dist/*.verified.json
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
           draft: false
-          body_path: .github/RELEASE_NOTES_${{ github.ref_name }}.md
+          prerelease: false
+          body_path: .github/RELEASE_NOTES_${{ env.RELEASE_TAG }}.md
           files: |
             dist/*.zip
             dist/*.tar.gz
             dist/SHA256SUMS.txt
+            dist/*.verified.json
           fail_on_unmatched_files: true
