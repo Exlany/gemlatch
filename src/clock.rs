@@ -61,6 +61,10 @@ impl DateTime<Utc> {
         self
     }
 
+    pub fn unix_seconds(&self) -> u64 {
+        self.timestamp.as_second().max(0) as u64
+    }
+
     pub fn to_rfc3339(&self) -> String {
         self.timestamp
             .display_with_offset(jiff::tz::Offset::UTC)

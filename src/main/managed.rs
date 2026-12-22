@@ -966,6 +966,19 @@ impl WorkspaceManager {
                                 }
                                 Ok(true) => {}
                             }
+                            if let Some(bus) = manager.current_tools().task_bus()
+                                && let Ok(snap) = bus.get_task(&lease.task_id)
+                                && !snap.task.worker_interrupted
+                                && snap.task.can_preserve_at_deadline()
+                            {
+                                match manager.defer_original_task(runtime, &bus, lease.clone()) {
+                                    Ok(()) => continue,
+                                    Err(error) => {
+                                        manager.record_recovery_or_log(runtime, Some(&lease.task_id), "blocked", &error.to_string());
+                                        continue;
+                                    }
+                                }
+                            }
                             if let Some(observer) = observers.remove(&lease.task_id) {
                                 observer.abort();
                             }
@@ -1076,12 +1089,31 @@ impl WorkspaceManager {
         });
     }
 
+    fn defer_original_task(
+        &self,
+        runtime: &RuntimeState,
+        bus: &gemlatch::task_bus::TaskBus,
+        mut lease: Lease,
+    ) -> std::io::Result<()> {
+        let id = lease.task_id.clone();
+        let legacy = Self::is_legacy_lease(runtime, &id)?;
+        lease.expires_at = lease
+            .expires_at
+            .max(gemlatch::clock::Utc::now() + gemlatch::clock::TimeDelta::seconds(30 * 60));
+        Self::save_lease(runtime, &lease, legacy)?;
+        if let Some(mut health) = runtime.worker_health_for(&id)? {
+            health.cancellation_unix = None;
+            Self::save_worker_health(runtime, &health, legacy)?;
+        }
+        bus.record_worker_interruption(&id)
+            .map_err(std::io::Error::other)?;
+        lease.worker_pid = None;
+        Self::save_lease(runtime, &lease, legacy)
+    }
+
     fn recovery_needed(&self, lease: &Lease) -> std::io::Result<bool> {
         use gemlatch::task_bus::DispatchPhase;
 
-        if lease.orphaned() && lease.expires_at <= gemlatch::clock::Utc::now() {
-            return Ok(true);
-        }
         let runtime = self.runtime.as_ref().expect("managed runtime");
         let health = runtime
             .worker_health_for(&lease.task_id)?
@@ -1090,6 +1122,14 @@ impl WorkspaceManager {
         let snapshot = bus
             .as_ref()
             .and_then(|bus| bus.get_task(&lease.task_id).ok());
+        let original_deadline = lease.expires_at.unix_seconds();
+        let execution_deadline = snapshot.as_ref().map_or(original_deadline, |snap| {
+            snap.task
+                .execution_deadline(original_deadline, &snap.mcp_heartbeat)
+        });
+        if lease.orphaned() && unix_now() >= execution_deadline {
+            return Ok(true);
+        }
         let released_worker = lease.worker_pid.is_none()
             && snapshot
                 .as_ref()
@@ -1110,7 +1150,7 @@ impl WorkspaceManager {
                 .is_some_and(|health| health.cancellation_unix.is_some());
             if !cancelled
                 && lease.active_root.is_dir()
-                && lease.expires_at > gemlatch::clock::Utc::now()
+                && unix_now() < execution_deadline
                 && let Some(snapshot) = &snapshot
                 && !snapshot.task.status.is_terminal()
                 && matches!(
@@ -1166,7 +1206,10 @@ impl WorkspaceManager {
                 timestamp.max(health.heartbeat_unix)
             });
         let stale_heartbeat = now.saturating_sub(latest_heartbeat) > 30;
-        let stalled = now.saturating_sub(health.progress_unix) > 900;
+        let waiting = snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.task.waiting_for_resource());
+        let stalled = !waiting && now.saturating_sub(health.progress_unix) > 900;
         let expired = if accepting {
             let allowance = snapshot
                 .as_ref()
@@ -1177,15 +1220,10 @@ impl WorkspaceManager {
                 })
                 .min(3600)
                 .saturating_add(30);
-            let overdue_seconds = (gemlatch::clock::Utc::now() - lease.expires_at)
-                .num_milliseconds()
-                .max(0) as u64
-                / 1000;
-            let started_before_deadline =
-                health.phase_started_unix <= now.saturating_sub(overdue_seconds);
+            let started_before_deadline = health.phase_started_unix <= execution_deadline;
             !started_before_deadline || now.saturating_sub(health.phase_started_unix) > allowance
         } else {
-            lease.expires_at <= gemlatch::clock::Utc::now() || stalled
+            now >= execution_deadline || stalled
         };
         Ok(expired || stale_heartbeat || health.cancellation_unix.is_some())
     }
@@ -2440,31 +2478,18 @@ pub(super) fn routes() -> Router<LocalAppState> {
             post(|State(state): State<LocalAppState>, AxumPath(id): AxumPath<String>, Json(request): Json<WorkerRequest>| async move {
                 let _switch = state.manager.switch_lock.lock().await;
                 let runtime = state.manager.runtime()?;
-                let mut lease = runtime.lease_for(&id).map_err(internal)?
+                let lease = runtime.lease_for(&id).map_err(internal)?
                     .ok_or_else(|| workspace_conflict("task has no managed lease"))?;
                 let bus = state.server.task_bus().ok_or_else(|| internal("task bus unavailable"))?;
                 let task = bus.get_task(&id).map_err(internal)?.task;
                 if task.worker_interrupted && lease.worker_pid.is_none() && !task.status.is_terminal() {
                     return Ok(Json(json!({"task_id": id, "status": "recovery_pending"})));
                 }
-                if lease.worker_pid != Some(request.pid) || task.status.is_terminal()
-                    || task.browser_recovery.is_none() || task.acceptance_commands.is_empty()
-                    || !matches!(task.dispatch_phase, Some(gemlatch::task_bus::DispatchPhase::Sent | gemlatch::task_bus::DispatchPhase::SendStateUnknown))
+                if lease.worker_pid != Some(request.pid) || !task.can_preserve_at_deadline()
                 {
                     return Err(workspace_conflict("cannot defer this worker or dispatch state"));
                 }
-                let legacy = WorkspaceManager::is_legacy_lease(runtime, &id).map_err(internal)?;
-                lease.expires_at = lease.expires_at.max(gemlatch::clock::Utc::now() + gemlatch::clock::TimeDelta::seconds(30 * 60));
-                // Extend the original worker's lease first. If persistence fails mid-step,
-                // a retry can still relinquish it using the same PID.
-                WorkspaceManager::save_lease(runtime, &lease, legacy).map_err(internal)?;
-                if let Some(mut health) = runtime.worker_health_for(&id).map_err(internal)? {
-                    health.cancellation_unix = None;
-                    WorkspaceManager::save_worker_health(runtime, &health, legacy).map_err(internal)?;
-                }
-                bus.record_worker_interruption(&id).map_err(internal)?;
-                lease.worker_pid = None;
-                WorkspaceManager::save_lease(runtime, &lease, legacy).map_err(internal)?;
+                state.manager.defer_original_task(runtime, &bus, lease).map_err(internal)?;
                 Ok(Json(json!({"task_id": id, "status": "recovery_pending"})))
             }),
         )
@@ -2529,9 +2554,16 @@ pub(super) fn routes() -> Router<LocalAppState> {
                     response
                 }).await.map_err(internal)?;
                 let task = bus.get_task(&id).map_err(internal)?.task;
-                let attempt = task.acceptance_history.iter().find(|attempt| attempt.attempt == 1)
-                    .ok_or_else(|| workspace_conflict(response))?;
-                Ok(Json(json!({"task_id": id, "status": task.status, "acceptance": attempt})))
+                if let Some(attempt) = task.acceptance_history.iter().find(|attempt| attempt.attempt == 1) {
+                    return Ok(Json(json!({"task_id": id, "status": task.status, "acceptance": attempt})));
+                }
+                if task.waiting_for_resource() && task.acceptance_pending.is_none()
+                    && let Ok(receipt) = serde_json::from_str::<Value>(&response)
+                    && receipt["status"] == "waiting_for_resource"
+                {
+                    return Ok(Json(receipt));
+                }
+                Err(workspace_conflict(response))
             }),
         )
         .route(
@@ -2653,7 +2685,7 @@ pub(super) fn routes() -> Router<LocalAppState> {
                     {
                         return Ok(Json(DelegateReport {
                             task_id: id,
-                            status: TaskStatus::TimedOut,
+                            status: snapshot.task.status,
                             exit_code: gemlatch::delegate::EXIT_TIMED_OUT,
                             exit_reason: "recovery_pending".into(),
                             summary: "The gateway is keeping the original conversation and workspace for recovery.".into(),

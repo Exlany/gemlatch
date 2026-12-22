@@ -14,6 +14,31 @@ use crate::task_bus::{
 const TOOL_UNAVAILABLE_BLOCKER: &str =
     "Agent reported that task tools were unavailable and no work was delivered";
 
+const CARGO_WAIT_REASON: &str = "Cargo is waiting for a file lock";
+const CARGO_RESUME_STEP: &str = "Retry the blocked command once the lock is free on this task ID";
+
+fn cargo_lock_line(line: &[u8]) -> bool {
+    let line = String::from_utf8_lossy(line);
+    let line = line.trim();
+    line.starts_with("Blocking waiting for file lock on ")
+        || line.starts_with("Blocking waiting for file lock in ")
+}
+
+// Only a direct Cargo invocation with lock-only output can safely leave the
+// acceptance attempt unspent. Arbitrary shell commands may have side effects.
+fn direct_cargo_command(command: &str) -> bool {
+    let mut parts = command.split_ascii_whitespace();
+    matches!(parts.next(), Some("cargo" | "cargo.exe"))
+        && matches!(
+            parts.next(),
+            Some("build" | "check" | "test" | "nextest" | "clippy")
+        )
+        && parts.all(|part| {
+            part.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:=,+".contains(&byte))
+        })
+}
+
 impl AgentTools {
     pub fn get_pending_task(&self, args: GetPendingTaskArgs) -> String {
         if !self.enable_delegate {
@@ -64,6 +89,9 @@ impl AgentTools {
         } else {
             "Explore with read-only tools first, batch edits into minimal safe_patch calls with verify, and call report_task_done when finished.".to_owned()
         }];
+        if task.managed {
+            protocol_parts.push("If blocked waiting for an external resource, use report_task_wait with this task ID. Describe the reason and the next step in your own words. When ready to continue, call it again with just the task ID. Use the original task and conversation.".into());
+        }
         if let Some(instr) = &template_instructions {
             protocol_parts.push(instr.clone());
         }
@@ -96,6 +124,7 @@ impl AgentTools {
             "max_acceptance_retries": task.max_acceptance_retries,
             "acceptance_attempts": task.acceptance_attempts,
             "acceptance_pending": task.acceptance_pending,
+            "reported_wait": task.reported_wait,
             "acceptance_gate_notice": acceptance_gate_notice,
             "context_files": task.context_files,
             "allowed_write_globs": task.allowed_write_globs,
@@ -407,6 +436,35 @@ impl AgentTools {
         }
     }
 
+    pub(super) fn report_task_wait(&self, args: super::ReportTaskWaitArgs) -> String {
+        if !self.enable_delegate {
+            return "[ERROR] delegate tools are disabled".into();
+        }
+        let result = (|| -> ToolResult<String> {
+            if self
+                .bound_task_id
+                .as_deref()
+                .is_some_and(|bound| bound != args.task_id)
+            {
+                return Err(problem("tool context is bound to a different task"));
+            }
+            let bus = self
+                .task_bus
+                .as_ref()
+                .ok_or_else(|| problem("delegate task bus is not enabled"))?;
+            let waiting = bus.report_wait(
+                &args.task_id,
+                args.reason.as_deref().unwrap_or_default(),
+                args.resume_step.as_deref().unwrap_or_default(),
+            )?;
+            Ok(
+                serde_json::json!({"ok": true, "task_id": args.task_id, "reported_wait": waiting})
+                    .to_string(),
+            )
+        })();
+        self.json_response(result, Some(self.response_bytes))
+    }
+
     pub async fn report_task_done(
         &self,
         args: ReportTaskDoneArgs,
@@ -669,6 +727,35 @@ impl AgentTools {
                         .await
                         {
                             Ok(mut proc_res) => {
+                                if task.managed
+                                    && results.is_empty()
+                                    && proc_res.timed_out
+                                    && !proc_res.cancelled
+                                    && !proc_res.truncated
+                                    && proc_res.stdout.trim().is_empty()
+                                    && direct_cargo_command(cmd)
+                                    && !proc_res.stderr.trim().is_empty()
+                                    && proc_res
+                                        .stderr
+                                        .lines()
+                                        .filter(|line| !line.trim().is_empty())
+                                        .all(|line| cargo_lock_line(line.as_bytes()))
+                                    && let Ok(Some(wait)) = bus.report_wait(
+                                        &task.task_id,
+                                        CARGO_WAIT_REASON,
+                                        CARGO_RESUME_STEP,
+                                    )
+                                {
+                                    bus.pause_acceptance_for_wait(&task.task_id, attempt, &wait)?;
+                                    return Ok(serde_json::json!({
+                                        "ok": false,
+                                        "status": "waiting_for_resource",
+                                        "task_id": task.task_id,
+                                        "retry_same_acceptance_attempt": attempt,
+                                        "reported_wait": wait
+                                    })
+                                    .to_string());
+                                }
                                 redacted += self.redactor.filter_process(kind, &mut proc_res);
                                 let mut combined = String::new();
                                 if !proc_res.stdout.is_empty() {
@@ -905,7 +992,32 @@ impl AgentTools {
             Shell::Cmd => "cmd",
             Shell::Sh => "sh",
         };
-        let mut result = crate::shell::execute_configured(
+        let task_bus = task_id.zip(self.task_bus.as_deref());
+        let mut observed_wait = None;
+        let mut line = Vec::new();
+        let mut observe = |chunk: &[u8]| {
+            let Some((task_id, bus)) = task_bus else {
+                return;
+            };
+            if observed_wait.is_some() {
+                return;
+            }
+            for &byte in chunk {
+                if byte == b'\n' {
+                    if cargo_lock_line(&line) {
+                        observed_wait = bus
+                            .report_wait(task_id, CARGO_WAIT_REASON, CARGO_RESUME_STEP)
+                            .ok()
+                            .flatten();
+                        return;
+                    }
+                    line.clear();
+                } else if line.len() < 512 {
+                    line.push(byte);
+                }
+            }
+        };
+        let mut result = crate::shell::execute_observing_stderr(
             &self.sandbox,
             &args.command,
             args.subpath.as_deref(),
@@ -913,6 +1025,7 @@ impl AgentTools {
             (args.timeout_ms, crate::shell::MAX_TIMEOUT_MS),
             cancel,
             self.cargo_target_dir.as_deref(),
+            &mut observe,
         )
         .await;
         let kind = text_kind_for_command(&args.command);
@@ -942,6 +1055,18 @@ impl AgentTools {
             .map_err(poisoned)?
             .record_command(record)
             .err();
+        if let Some((task_id, bus)) = task_bus
+            && result.as_ref().is_ok_and(|process| {
+                process.exit_code == Some(0) && !process.timed_out && !process.cancelled
+            })
+            && bus
+                .get_task(task_id)
+                .ok()
+                .and_then(|snap| snap.task.reported_wait)
+                .is_some_and(|wait| wait.reason == CARGO_WAIT_REASON && !wait.resumed)
+        {
+            observed_wait = bus.report_wait(task_id, "", "").ok().flatten();
+        }
         let mut value = match result {
             Ok(result) => serde_json::to_value(result)?,
             Err(error) => {
@@ -950,6 +1075,9 @@ impl AgentTools {
                 serde_json::json!({"error": error})
             }
         };
+        if let Some(wait) = observed_wait {
+            value["reported_wait"] = serde_json::to_value(wait)?;
+        }
         if let Some(error) = ledger_error {
             value["ledger_error"] = serde_json::Value::String(error.to_string());
         }

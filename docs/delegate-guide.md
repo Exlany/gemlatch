@@ -39,7 +39,7 @@ google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.gemlatch-chro
 gemlatch --root D:\path\to\your\project --allowlist .\allowlist.toml --key-file .\secret.key --enable-delegate
 ```
 
-默认不加 `--enable-delegate` 时仍保持 **9 工具（安全模式）/ 10 工具（`--enable-shell-exec`）**；开启后增加 worker 工具 `get_pending_task`、`report_task_done`，以及仅本机宿主/Web Lead 可见的 `batch_submit`、`batch_status`、`batch_concurrency_advice`、`batch_wait`、`batch_cancel`、`batch_list`、`workspace_switch`（LocalHost 共 18 工具，Worker 11 工具，Web Lead 16 工具；shell 与 `read_image` 分别额外增加 1 个，LocalHost 最高 20 个）。也可在 `allowlist.toml` 中设置 `enable_delegate = true`。JSON 对象结果会同时保留原有文本块并设置 MCP `structuredContent`，方便宿主直接读取状态、失败原因与产物字段。
+默认不加 `--enable-delegate` 时仍保持 **9 工具（安全模式）/ 10 工具（`--enable-shell-exec`）**；开启后增加 worker 工具 `get_pending_task`、`report_task_done`、`report_task_wait`，以及仅本机宿主/Web Lead 可见的 `batch_submit`、`batch_status`、`batch_concurrency_advice`、`batch_wait`、`batch_cancel`、`batch_list`、`workspace_switch`（LocalHost 共 19 工具，Worker 12 工具，Web Lead 16 工具；shell 与 `read_image` 分别额外增加 1 个，LocalHost 最高 21 个）。也可在 `allowlist.toml` 中设置 `enable_delegate = true`。JSON 对象结果会同时保留原有文本块并设置 MCP `structuredContent`，方便宿主直接读取状态、失败原因与产物字段。
 
 > **重要提示**：
 > - **首次切换委派模式时刷新 MCP App**：Gemini Web Developer Mode 会缓存旧工具列表，请刷新并重新保存一次 Custom App。Gemini Web 来源只看到 worker 工具，4 个批次编排工具会在列表与调用两层同时拒绝。
@@ -282,7 +282,7 @@ Web Lead 模式允许日常浏览器中的 Gemini 网页端（如 `@MY-Lead`）�
    gemlatch --root D:\path\to\your\project --allowlist .\allowlist.toml --enable-delegate --enable-web-lead --max-global-workers 4
    ```
 2. **注册两个独立 Custom MCP App**：
-   - **`@MY`（Worker）**：绑定 `https://<tunnel>/mcp/{secret_key}`（`.runtime/current-mcp-url.txt`），仅暴露 **11/12/13 个工具**（含 `get_pending_task` 与 `report_task_done`；隐藏并硬拒绝所有 `batch_*` 与 `workspace_switch`）。
+   - **`@MY`（Worker）**：绑定 `https://<tunnel>/mcp/{secret_key}`（`.runtime/current-mcp-url.txt`），仅暴露 **12/13/14 个工具**（含 `get_pending_task`、`report_task_done` 与 `report_task_wait`；隐藏并硬拒绝所有 `batch_*` 与 `workspace_switch`）。
   - **`@MY-Lead`（Web Lead）**：绑定 `https://<tunnel>/mcp/lead/{lead_key}`（`.runtime/current-lead-mcp-url.txt`，使用独立 256-bit `lead.key`），暴露 **16/17/18 个工具**（含 `batch_submit`、`batch_status`、`batch_concurrency_advice`、`batch_wait`、`batch_cancel`、`batch_list`、`workspace_switch`；Web Lead 上调用 `workspace_switch` 需开启 `--unrestricted-fs`；隐藏并硬拒绝 `get_pending_task` 与 `report_task_done`）。
 3. **浏览器物理隔离最佳实践**：
    - **日常浏览器（无 CDP 9222）**：仅使用 `@MY-Lead` 发起规划与批次编排。
@@ -473,5 +473,7 @@ ego 新任务空间若只有一个 Agent 自建的新标签页，GemLatch 会复
 
 ### 原任务续验与图片证据
 
+- 托管任务可以调用 `report_task_wait`，用原任务 ID 说明在等什么（`reason`）以及恢复后的下一步（`resume_step`）。两个参数省略时表示已恢复。查看 `gemlatch task status <task-id>` 的 `reported_wait` 字段。GemLatch 也会在本地 `shell_exec` 看见 Cargo 文件锁提示时记录等待。等待可以延长任务时限，单次工具调用仍受自己的超时约束。
+- 如果第一条验收命令是直接运行的 Cargo 命令，且超时时只报告等待文件锁，该次验收保留原编号。锁释放后继续使用同一任务 ID 和验收编号。包含其他操作的脚本按正常的命令失败流程处理，以免重复执行。
 - 带验收命令的托管任务如果超时后 Gemini 仍在生成，会显示 `recovery_pending`，网关延长原任务工作区保留时间并继续观察原对话。原会话可继续调用 `report_task_done` 触发原验收。Agent 已确认原对话完成且空闲时，也可用 `gemlatch task resume-acceptance <task-id> --summary "原对话的完成证据"` 补验第一轮。重复调用会返回已保存的第一轮结果。工作区已释放的旧任务无法走此续验路径。
 - 视觉确认优先使用 `task visual-check --native-only` 生成对照产物和 `native_attachments`，由 Agent 在获准的视觉评审中把这些路径传给 `delegate --attach`。图片附件需要等可见预览解码才发送。MCP 客户端只显示路径、尺寸或字节数时，Agent 应报告未看到像素。

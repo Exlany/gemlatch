@@ -1583,7 +1583,7 @@ mod mcp_tests {
                 "WebLead missing {expected}: {lead:?}"
             );
         }
-        for forbidden in ["get_pending_task", "report_task_done"] {
+        for forbidden in ["get_pending_task", "report_task_done", "report_task_wait"] {
             assert!(
                 !lead.iter().any(|n| n == forbidden),
                 "WebLead must not see {forbidden}"
@@ -1611,7 +1611,12 @@ mod mcp_tests {
         assert_eq!(switch_wire["annotations"]["destructiveHint"], true);
 
         let worker = names(RequestRole::Worker);
-        for expected in ["workspace_snapshot", "get_pending_task", "report_task_done"] {
+        for expected in [
+            "workspace_snapshot",
+            "get_pending_task",
+            "report_task_done",
+            "report_task_wait",
+        ] {
             assert!(
                 worker.iter().any(|n| n == expected),
                 "Worker missing {expected}: {worker:?}"
@@ -1683,7 +1688,7 @@ mod mcp_tests {
             assert_eq!(wire["isError"], true, "Worker calling {tool}: {wire}");
         }
 
-        for tool in ["get_pending_task", "report_task_done"] {
+        for tool in ["get_pending_task", "report_task_done", "report_task_wait"] {
             let resp = server
                 .guarded_call_as(
                     CallToolRequestParams::new(tool),

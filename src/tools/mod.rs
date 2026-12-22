@@ -46,7 +46,7 @@ pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked too
 #[cfg(not(windows))]
 pub const SERVER_INSTRUCTIONS: &str = "This MCP server provides path-checked tools for a local Rust/TypeScript workspace. Start with workspace_snapshot or code_outline, then code_search and batch_read. Follow BATCH_READ_TRUNCATION JSON remaining line ranges for continuation; read-only output defaults to 96 KiB (configurable). Use git_diff for full per-file working-tree/staged/base-ref patches. Combine edits into safe_patch with verify='cargo_check' for Rust; rollback_last only undoes snapshotted patches, NOT commands. scoped_exec remains a no-shell allowlist. shell_exec is unrestricted OS shell access (Linux/Unix: sh default, powershell via pwsh optional), not a sandbox: obtain approval, avoid secrets in commands (logged locally), and inspect exit_code/timed_out/cancelled and the retained output tail.";
 
-pub const DELEGATE_INSTRUCTIONS: &str = " Delegation mode is enabled: worker sessions call get_pending_task and report_task_done. Pass the exact active task_id on every tool call, including read-only tools and single-task mode. Local host clients may orchestrate with batch_submit, batch_status, batch_wait, and batch_cancel; batch orchestration tools are hidden from Gemini Web origins.";
+pub const DELEGATE_INSTRUCTIONS: &str = " Delegation mode is enabled: worker sessions call get_pending_task and report_task_done, and can report an external wait with report_task_wait. Pass the exact active task_id on every tool call, including read-only tools and single-task mode. Local host clients may orchestrate with batch_submit, batch_status, batch_wait, and batch_cancel; batch orchestration tools are hidden from Gemini Web origins.";
 
 pub const WEB_LEAD_INSTRUCTIONS: &str = " You are the Web Lead orchestrator (NOT a swarm worker). Never claim tasks. Read-only code tools work directly on the main repo even while a swarm is active, or pass an active worker task_id to read-only inspect that worker's isolated worktree. Dispatch parallel or single subtasks via batch_submit (always isolated; pass workspace_root to target another repo without switching the gateway root). Use batch_list to discover active/recent batches, and batch_wait with wake_on=\"terminal\" (default) to avoid empty wakeups; it uses MCP Progress heartbeats for waits up to 90s when supported and otherwise falls back to 14s. Yield back to the user whenever recommended_next_action == \"yield_to_user\". Use workspace_switch only when idle if changing the default root is explicitly needed.";
 
@@ -230,6 +230,12 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
             vec![
                 get_tool,
                 report_tool,
+                Tool::new(
+                    "report_task_wait",
+                    "Record an external wait and next step on a claimed managed task. Omit reason and resume_step to clear the wait after resuming. This is status feedback, not a completion receipt or an approval.",
+                    schemars::schema_for!(ReportTaskWaitArgs).to_value().as_object()
+                        .expect("argument schema is an object").clone(),
+                ).with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true)),
                 delegated::<BatchSubmitArgs>(
                     "batch_submit",
                     "Swarm orchestration: validate and durably queue an inline batch manifest, then launch a detached background scheduler. Returns immediately with a batch_id and loopback receipt.",
@@ -467,7 +473,10 @@ fn is_lead_aux_tool(name: &str) -> bool {
 }
 
 fn is_worker_delegate_tool(name: &str) -> bool {
-    matches!(name, "get_pending_task" | "report_task_done")
+    matches!(
+        name,
+        "get_pending_task" | "report_task_done" | "report_task_wait"
+    )
 }
 
 struct HeartbeatGuard {
@@ -862,7 +871,7 @@ impl McpServer {
         }
         if is_worker_delegate_tool(name) && role == RequestRole::WebLead {
             let output = ToolOutput::failure(
-                "worker task claim/report tools (get_pending_task / report_task_done) are disabled on the Web Lead endpoint",
+                "worker task claim/report tools are disabled on the Web Lead endpoint",
                 true,
             );
             return Ok(output.into_result().into());
@@ -873,7 +882,7 @@ impl McpServer {
         let is_shell = request.name == "shell_exec";
         let uses_json = matches!(
             request.name.as_ref(),
-            "shell_exec" | "get_pending_task" | "report_task_done"
+            "shell_exec" | "get_pending_task" | "report_task_done" | "report_task_wait"
         );
         let requested_task_id = if let Some(args) = request.arguments.as_mut() {
             match args.get("task_id") {
@@ -1508,6 +1517,7 @@ async fn dispatch_tool(
             )
             .await,
         ),
+        "report_task_wait" => ToolOutput::json(core.report_task_wait(arguments(args)?)),
         "get_pending_task" => ToolOutput::json(core.get_pending_task(arguments(args)?)),
         "report_task_done" => {
             ToolOutput::json(core.report_task_done(arguments(args)?, cancel).await)

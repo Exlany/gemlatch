@@ -89,11 +89,30 @@ pub async fn run(
 /// capture budget is rejected. Unlike shell::execute, this generic runner does
 /// not impose the shell-specific 300-second timeout cap.
 pub async fn run_with_capture(
+    command: Command,
+    timeout_ms: u64,
+    max_bytes: usize,
+    capture_mode: CaptureMode,
+    cancel: CancellationToken,
+) -> io::Result<ProcessResult> {
+    run_observing_stderr(
+        command,
+        timeout_ms,
+        max_bytes,
+        capture_mode,
+        cancel,
+        &mut |_| {},
+    )
+    .await
+}
+
+pub(crate) async fn run_observing_stderr(
     mut command: Command,
     timeout_ms: u64,
     max_bytes: usize,
     capture_mode: CaptureMode,
     cancel: CancellationToken,
+    observe_stderr: &mut (dyn FnMut(&[u8]) + Send),
 ) -> io::Result<ProcessResult> {
     if timeout_ms == 0 || max_bytes == 0 {
         return Err(io::Error::new(
@@ -127,6 +146,7 @@ pub async fn run_with_capture(
         .take()
         .ok_or_else(|| io::Error::other("missing stderr pipe"))?;
     let mut status = None;
+    let mut ignore_stdout = |_: &[u8]| {};
 
     enum Completion {
         Finished(io::Result<()>),
@@ -137,8 +157,8 @@ pub async fn run_with_capture(
         let execution = async {
             tokio::try_join!(
                 wait(&mut child, &mut status),
-                drain(&mut stdout_pipe, &mut stdout),
-                drain(&mut stderr_pipe, &mut stderr),
+                drain(&mut stdout_pipe, &mut stdout, &mut ignore_stdout),
+                drain(&mut stderr_pipe, &mut stderr, observe_stderr),
             )?;
             Ok(())
         };
@@ -168,8 +188,8 @@ pub async fn run_with_capture(
             let _ = tokio::time::timeout(CLEANUP_TIMEOUT, async {
                 tokio::try_join!(
                     wait(&mut child, &mut status),
-                    drain(&mut stdout_pipe, &mut stdout),
-                    drain(&mut stderr_pipe, &mut stderr),
+                    drain(&mut stdout_pipe, &mut stdout, &mut ignore_stdout),
+                    drain(&mut stderr_pipe, &mut stderr, observe_stderr),
                 )
             })
             .await;
@@ -189,7 +209,11 @@ async fn wait(child: &mut Child, status: &mut Option<ExitStatus>) -> io::Result<
     Ok(())
 }
 
-async fn drain(reader: &mut (impl AsyncRead + Unpin), capture: &mut Capture) -> io::Result<()> {
+async fn drain(
+    reader: &mut (impl AsyncRead + Unpin),
+    capture: &mut Capture,
+    observe: &mut (dyn FnMut(&[u8]) + Send),
+) -> io::Result<()> {
     let mut buffer = [0u8; 8192];
     loop {
         let count = reader.read(&mut buffer).await?;
@@ -197,6 +221,7 @@ async fn drain(reader: &mut (impl AsyncRead + Unpin), capture: &mut Capture) -> 
             return Ok(());
         }
         capture.push(&buffer[..count]);
+        observe(&buffer[..count]);
     }
 }
 

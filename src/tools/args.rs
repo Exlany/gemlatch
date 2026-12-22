@@ -129,6 +129,16 @@ pub struct GetPendingTaskArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReportTaskWaitArgs {
+    pub task_id: String,
+    /// Describe what you are waiting for in your own words. Omit both fields when ready to resume.
+    pub reason: Option<String>,
+    /// The next step on the same task after the wait ends.
+    pub resume_step: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReportTaskDoneArgs {
     /// Delegated task ID, for example `task_id="task_20261215_000001_aabbcc"`.
     pub task_id: String,

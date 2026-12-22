@@ -284,6 +284,26 @@ pub struct TaskInstruction {
     pub delivered_at: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskWait {
+    pub reason: String,
+    pub resume_step: String,
+    pub reported_unix: u64,
+    pub resumed: bool,
+}
+
+const MAX_WAIT_EXTENSION_SEC: u64 = 90 * 60;
+const WAIT_GRACE_SEC: u64 = 30 * 60;
+
+impl TaskWait {
+    pub fn execution_deadline(&self, original: u64) -> u64 {
+        self.reported_unix
+            .saturating_add(WAIT_GRACE_SEC)
+            .min(original.saturating_add(MAX_WAIT_EXTENSION_SEC))
+            .max(original)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskRecord {
     pub task_id: String,
@@ -299,6 +319,8 @@ pub struct TaskRecord {
     pub recovered_chat_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_observation: Option<BrowserObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_wait: Option<TaskWait>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approval_decisions: Vec<ApprovalDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,6 +536,61 @@ impl McpHeartbeat {
     }
 }
 
+impl TaskRecord {
+    pub fn waiting_for_resource(&self) -> bool {
+        self.reported_wait
+            .as_ref()
+            .is_some_and(|wait| !wait.resumed)
+    }
+
+    pub fn can_preserve_at_deadline(&self) -> bool {
+        self.managed
+            && !self.status.is_terminal()
+            && self.claimed_at.is_some()
+            && self.browser_recovery.is_some()
+            && self.recovered_chat_url.is_some()
+            && matches!(
+                self.dispatch_phase,
+                Some(DispatchPhase::Sent | DispatchPhase::SendStateUnknown)
+            )
+            && (self.waiting_for_resource()
+                || self
+                    .browser_observation
+                    .as_ref()
+                    .is_some_and(|page| page.generating && !page.user_in_control))
+    }
+
+    pub fn execution_deadline(&self, original: u64, heartbeat: &McpHeartbeat) -> u64 {
+        if !self.managed || self.claimed_at.is_none() || self.status.is_terminal() {
+            return original;
+        }
+        let reported_deadline = self
+            .reported_wait
+            .as_ref()
+            .map_or(original, |wait| wait.execution_deadline(original));
+        // Completed work, not a worker heartbeat or a status report, earns a short
+        // handover window when a useful tool finishes near the task deadline.
+        let progress_deadline = heartbeat
+            .recent_tools
+            .iter()
+            .rev()
+            .find(|trace| {
+                trace.ok
+                    && !matches!(
+                        trace.tool.as_str(),
+                        "get_pending_task" | "report_task_wait" | "report_task_done"
+                    )
+            })
+            .and_then(|trace| crate::clock::DateTime::parse_from_rfc3339(&trace.timestamp).ok())
+            .map_or(original, |stamp| {
+                (stamp.unix_seconds())
+                    .saturating_add(5 * 60)
+                    .min(original.saturating_add(MAX_WAIT_EXTENSION_SEC))
+            });
+        reported_deadline.max(progress_deadline)
+    }
+}
+
 impl TaskSnapshot {
     pub fn activity(&self) -> &'static str {
         task_activity(&self.task, Some(&self.mcp_heartbeat))
@@ -523,6 +600,13 @@ impl TaskSnapshot {
 fn task_activity(task: &TaskRecord, heartbeat: Option<&McpHeartbeat>) -> &'static str {
     if task.status.is_terminal() {
         return "terminal";
+    }
+    if task.waiting_for_resource()
+        && !task.browser_observation.as_ref().is_some_and(|page| {
+            page.user_in_control || page.approval_waiting || page.captcha_waiting
+        })
+    {
+        return "waiting_for_resource";
     }
     if heartbeat.is_some_and(|hb| hb.acceptance_in_flight > 0) {
         return "acceptance_running";
@@ -1100,6 +1184,7 @@ impl TaskBus {
             worker_interrupted: false,
             browser_recovery: None,
             recovered_chat_url: None,
+            reported_wait: None,
             browser_observation: None,
             approval_decisions: Vec::new(),
             execution_root: Some(sandbox.root().to_path_buf()),
@@ -1227,6 +1312,7 @@ impl TaskBus {
             record.seq = guard.seq.saturating_add(1);
             record.dispatch_phase = guard.data.tasks[index].dispatch_phase;
             record.browser_observation = guard.data.tasks[index].browser_observation.clone();
+            record.reported_wait = guard.data.tasks[index].reported_wait.clone();
             record.approval_decisions = guard.data.tasks[index].approval_decisions.clone();
             next.tasks[index] = record;
             let seq = guard.seq.saturating_add(1);
@@ -1279,6 +1365,26 @@ impl TaskBus {
         Ok(AcceptanceGuard {
             bus: self,
             id: id.to_owned(),
+        })
+    }
+
+    pub(crate) fn pause_acceptance_for_wait(
+        &self,
+        task_id: &str,
+        attempt: u32,
+        wait: &TaskWait,
+    ) -> Result<(), TaskBusError> {
+        self.update_task_observation(task_id, |task| {
+            if task.status.is_terminal()
+                || task.acceptance_pending != Some(attempt)
+                || task.reported_wait.as_ref() != Some(wait)
+            {
+                return Err(TaskBusError::Conflict(
+                    "acceptance wait no longer matches the live attempt".into(),
+                ));
+            }
+            task.acceptance_pending = None;
+            Ok(true)
         })
     }
 
@@ -2017,6 +2123,68 @@ impl TaskBus {
         })
     }
 
+    pub fn report_wait(
+        &self,
+        task_id: &str,
+        reason: &str,
+        resume_step: &str,
+    ) -> Result<Option<TaskWait>, TaskBusError> {
+        let safe = |value: &str| {
+            truncate_utf8(
+                &self.redactor().redact(TextKind::Source, value.trim()),
+                2048,
+                "…",
+            )
+        };
+        let requested = if reason.trim().is_empty() && resume_step.trim().is_empty() {
+            None
+        } else if reason.trim().is_empty() || resume_step.trim().is_empty() {
+            return Err(TaskBusError::InvalidInput(
+                "supply both a wait reason and a resume step".into(),
+            ));
+        } else {
+            Some(TaskWait {
+                reason: safe(reason),
+                resume_step: safe(resume_step),
+                reported_unix: crate::runtime_state::unix_now(),
+                resumed: false,
+            })
+        };
+        let mut applied = None;
+        self.update_task_observation(task_id, |task| {
+            if !task.managed
+                || task.status.is_terminal()
+                || task.claimed_at.is_none()
+                || task.recovered_chat_url.is_none()
+            {
+                return Err(TaskBusError::Conflict(
+                    "wait feedback requires a claimed task with its original managed conversation"
+                        .into(),
+                ));
+            }
+            let repeated = match (&task.reported_wait, &requested) {
+                (Some(current), Some(next)) => {
+                    !current.resumed
+                        && current.reason == next.reason
+                        && current.resume_step == next.resume_step
+                }
+                (Some(current), None) => current.resumed,
+                (None, None) => true,
+                _ => false,
+            };
+            if !repeated {
+                if let Some(requested) = requested {
+                    task.reported_wait = Some(requested);
+                } else if let Some(wait) = &mut task.reported_wait {
+                    wait.resumed = true;
+                }
+            }
+            applied = task.reported_wait.clone();
+            Ok(!repeated)
+        })?;
+        Ok(applied)
+    }
+
     /// Retain a task whose original prompt might already be in Gemini.
     /// The browser worker is gone, but MCP calls for the original ID still work.
     pub fn record_worker_interruption(&self, task_id: &str) -> Result<(), TaskBusError> {
@@ -2696,6 +2864,93 @@ mod tests {
             .acceptance_commands
             .push("cargo test".into());
         assert!(bus.submit_task(invalid_acceptance).is_err());
+    }
+
+    #[test]
+    fn reported_wait_survives_restart_and_resumes_the_same_task() {
+        let temp = tempdir().unwrap();
+        let bus = TaskBus::load(temp.path()).unwrap();
+        let mut request = sample_req("Wait on a shared test device", false);
+        request.managed = Some(ManagedTaskRequest::default());
+        let id = bus.submit_task(request).unwrap().task_id;
+        bus.record_dispatch_phase(&id, DispatchPhase::Preparing)
+            .unwrap();
+        bus.bind_browser_recovery(
+            &id,
+            BrowserRecovery {
+                chat_url: Some("https://gemini.google.com/app/abc123".into()),
+                cdp_port: 9222,
+                ego_space: None,
+                target_id: None,
+                mentioned_app: None,
+                selectors: Default::default(),
+            },
+        )
+        .unwrap();
+        assert!(
+            bus.report_wait(&id, "waiting for device", "retry build")
+                .is_err()
+        );
+        bus.record_dispatch_phase(&id, DispatchPhase::Sending)
+            .unwrap();
+        bus.record_dispatch_phase(&id, DispatchPhase::Sent).unwrap();
+        bus.claim_pending_task(Some(&id)).unwrap();
+        let wait = bus
+            .report_wait(&id, "waiting for device", "retry build")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bus.get_task(&id).unwrap().activity(),
+            "waiting_for_resource"
+        );
+        drop(bus);
+        let bus = TaskBus::load(temp.path()).unwrap();
+        assert_eq!(
+            bus.report_wait(&id, "waiting for device", "retry build")
+                .unwrap()
+                .unwrap(),
+            wait
+        );
+        let resumed = bus.report_wait(&id, "", "").unwrap().unwrap();
+        assert!(resumed.resumed);
+        assert_eq!(resumed.reported_unix, wait.reported_unix);
+        let original = wait.reported_unix.saturating_sub(1);
+        assert!(wait.execution_deadline(original) > original);
+        assert_eq!(
+            resumed.execution_deadline(original),
+            wait.execution_deadline(original)
+        );
+        assert_eq!(
+            TaskWait {
+                reported_unix: u64::MAX,
+                ..wait.clone()
+            }
+            .execution_deadline(original),
+            original + MAX_WAIT_EXTENSION_SEC
+        );
+        let next = bus
+            .report_wait(&id, "waiting for a build slot", "rerun acceptance")
+            .unwrap()
+            .unwrap();
+        let acceptance = bus.begin_acceptance(&id, 1).unwrap();
+        bus.pause_acceptance_for_wait(&id, 1, &next).unwrap();
+        drop(acceptance);
+        assert!(
+            bus.get_task(&id)
+                .unwrap()
+                .task
+                .acceptance_history
+                .is_empty()
+        );
+        drop(bus.begin_acceptance(&id, 1).unwrap());
+        bus.report_wait(&id, "", "").unwrap();
+        assert_eq!(bus.get_task(&id).unwrap().task.task_id, id);
+        assert_ne!(
+            bus.get_task(&id).unwrap().activity(),
+            "waiting_for_resource"
+        );
+        bus.cancel_task(&id).unwrap();
+        assert!(bus.report_wait(&id, "waiting", "retry").is_err());
     }
 
     #[test]

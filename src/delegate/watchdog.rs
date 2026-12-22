@@ -2557,6 +2557,7 @@ fn available_reply<'a>(preview: &'a str, saved_reply: Option<&'a str>) -> &'a st
 struct AcceptanceDeadline {
     execution: Instant,
     execution_unix: u64,
+    extended_execution: Instant,
     acceptance: Option<(u64, Instant)>,
 }
 
@@ -2565,8 +2566,18 @@ impl AcceptanceDeadline {
         Self {
             execution: now + Duration::from_secs(timeout_sec),
             execution_unix: unix_now.saturating_add(timeout_sec),
+            extended_execution: now + Duration::from_secs(timeout_sec),
             acceptance: None,
         }
+    }
+
+    fn observe_execution(&mut self, env: &TaskEnvelope) {
+        let until = env
+            .task
+            .execution_deadline(self.execution_unix, &env.mcp_heartbeat);
+        self.extended_execution = self
+            .extended_execution
+            .max(self.execution + Duration::from_secs(until.saturating_sub(self.execution_unix)));
     }
 
     fn observe(
@@ -2580,10 +2591,10 @@ impl AcceptanceDeadline {
         let start = heartbeat.acceptance_started_unix;
         if heartbeat.acceptance_in_flight == 0
             || start == 0
-            || start > self.execution_unix
+            || start > self.execution_unix + (self.extended_execution - self.execution).as_secs()
             || start > unix_now
         {
-            return self.execution;
+            return self.extended_execution;
         }
         if self
             .acceptance
@@ -2596,11 +2607,11 @@ impl AcceptanceDeadline {
                 .saturating_add(30);
             let remaining = allowance.saturating_sub(unix_now.saturating_sub(start));
             let deadline = (now + Duration::from_secs(remaining))
-                .min(self.execution + Duration::from_secs(allowance));
+                .min(self.extended_execution + Duration::from_secs(allowance));
             self.acceptance = Some((start, deadline));
         }
         let deadline = self.acceptance.expect("acceptance deadline initialized").1;
-        self.execution.max(deadline)
+        self.extended_execution.max(deadline)
     }
 }
 
@@ -2716,6 +2727,7 @@ async fn watchdog_loop(
                         )
                         .await);
                     }
+                    deadline.observe_execution(&env);
                     round_deadline = deadline.observe(
                         Instant::now(),
                         crate::runtime_state::unix_now(),
@@ -3000,6 +3012,7 @@ async fn watchdog_loop(
         }
 
         let now = Instant::now();
+        deadline.observe_execution(&env);
         let effective_deadline = deadline.observe(
             now,
             crate::runtime_state::unix_now(),
@@ -3080,6 +3093,18 @@ async fn watchdog_loop(
                 .iter()
                 .any(|item| item.delivered_at.is_none())
         });
+        if !instructions_pending
+            && envelope.is_some_and(|env| {
+                env.task
+                    .reported_wait
+                    .as_ref()
+                    .is_some_and(|wait| !wait.resumed)
+            })
+        {
+            stability.reset_idle();
+            sleep_remainder(iter_started, Duration::from_millis(500)).await;
+            continue;
+        }
         if !instructions_pending {
             instruction_follow_up_attempted = false;
         }
@@ -3361,21 +3386,16 @@ async fn finish_timeout(
 ) -> DelegateReport {
     if page.opts.managed.is_some()
         && let Some(env) = env
-        && !env.task.acceptance_commands.is_empty()
-        && env
-            .task
-            .browser_observation
-            .as_ref()
-            .is_some_and(|browser| browser.generating)
+        && env.task.can_preserve_at_deadline()
         && defer_managed_timeout(page.opts.port, page.task_id).await
     {
         return DelegateReport {
             task_id: page.task_id.to_owned(),
             chat_url: Some(page.current_url.clone()),
-            status: TaskStatus::TimedOut,
+            status: env.task.status,
             exit_code: super::EXIT_TIMED_OUT,
             exit_reason: "recovery_pending".into(),
-            summary: "Gemini is still generating. The gateway kept the original task and workspace for recovery.".into(),
+            summary: "The gateway kept the original task and workspace for recovery.".into(),
             send_phase: page.web_meta.send_phase.clone(),
             ..Default::default()
         };

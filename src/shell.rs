@@ -116,6 +116,30 @@ pub(crate) async fn execute_configured(
     cancel: CancellationToken,
     cargo_target_dir: Option<&Path>,
 ) -> io::Result<ProcessResult> {
+    execute_observing_stderr(
+        sandbox,
+        command,
+        subpath,
+        shell,
+        (timeout_ms, max_timeout_ms),
+        cancel,
+        cargo_target_dir,
+        &mut |_| {},
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_observing_stderr(
+    sandbox: &SandboxPath,
+    command: &str,
+    subpath: Option<&str>,
+    shell: Shell,
+    (timeout_ms, max_timeout_ms): (Option<u64>, u64),
+    cancel: CancellationToken,
+    cargo_target_dir: Option<&Path>,
+    observe_stderr: &mut (dyn FnMut(&[u8]) + Send),
+) -> io::Result<ProcessResult> {
     let timeout_ms = validate_arguments_with_limit(command, timeout_ms, max_timeout_ms)?;
     let cwd = resolve_cwd_with_sandbox(sandbox, subpath)?;
     let mut invocation = build_command(command, shell)?;
@@ -127,7 +151,15 @@ pub(crate) async fn execute_configured(
     if let Some(path) = cargo_target_dir {
         invocation.env("CARGO_TARGET_DIR", strip_verbatim_prefix(path));
     }
-    process::run(invocation, timeout_ms, MAX_OUTPUT_BYTES, cancel).await
+    process::run_observing_stderr(
+        invocation,
+        timeout_ms,
+        MAX_OUTPUT_BYTES,
+        process::CaptureMode::HeadTail,
+        cancel,
+        observe_stderr,
+    )
+    .await
 }
 
 fn validate_arguments(command: &str, timeout_ms: Option<u64>) -> io::Result<u64> {
