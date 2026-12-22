@@ -1,5 +1,11 @@
 # Changelog / 更新说明
 
+## 0.8.18 (2026-12-22)
+
+- Let a delegated agent report what it is waiting for and its next step. Preserve that state and the original task ID across restarts. / 代理可以说明在等什么、接下来做什么。重启后保留等待状态和原任务 ID。
+- Detect Cargo build-lock waits and extend active task deadlines within a finite limit. / 识别 Cargo 构建锁等待，在限定范围内延长仍有进展的任务。
+- Resume a deferred acceptance check on the original task without redispatching it. / 在原任务上续跑因等待构建锁而推迟的验收。
+
 ## 0.8.17 (2026-12-22)
 
 - Prefix messages in an existing Gemini conversation with the configured `@AppName` as plain text, including automatic follow-ups. / 在原 Gemini 会话续接或自动追问时，直接在消息开头输入配置的 `@应用名`。
