@@ -2485,7 +2485,11 @@ pub(super) fn routes() -> Router<LocalAppState> {
                 if task.worker_interrupted && lease.worker_pid.is_none() && !task.status.is_terminal() {
                     return Ok(Json(json!({"task_id": id, "status": "recovery_pending"})));
                 }
-                if lease.worker_pid != Some(request.pid) || !task.can_preserve_at_deadline()
+                let recoverable_acceptance = !task.status.is_terminal()
+                    && task.browser_recovery.is_some() && !task.acceptance_commands.is_empty()
+                    && matches!(task.dispatch_phase, Some(gemlatch::task_bus::DispatchPhase::Sent | gemlatch::task_bus::DispatchPhase::SendStateUnknown));
+                if lease.worker_pid != Some(request.pid)
+                    || !(recoverable_acceptance || task.can_preserve_at_deadline())
                 {
                     return Err(workspace_conflict("cannot defer this worker or dispatch state"));
                 }
