@@ -375,13 +375,13 @@ fn delegate_flag_controls_tool_count_and_rejects_when_disabled() {
     let full_delegate = TestServer::spawn(true, true);
     let (_, health_body) = http_request(full_delegate.port, "GET", "/health", &[], None).unwrap();
     let health: Value = serde_json::from_str(&health_body).unwrap();
-    assert_eq!(health["tools"], 19);
+    assert_eq!(health["tools"], 20);
     assert_eq!(health["delegate"], true);
     let tools = full_delegate.rpc("tools/list", None)["result"]["tools"]
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
     let get_tool = tools
         .iter()
         .find(|t| t["name"] == "get_pending_task")
@@ -681,7 +681,8 @@ fn allowlist_enable_delegate_true_exposes_delegate_and_orchestration_tools() {
         enable_delegate: tools.enable_delegate(),
         allow_read_image: false,
     });
-    assert_eq!(defs.len(), 18);
+    assert_eq!(defs.len(), 19);
+    assert!(defs.iter().any(|tool| tool.name == "report_task_wait"));
 }
 
 #[test]

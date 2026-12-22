@@ -2012,7 +2012,12 @@ impl TaskBus {
         heartbeat.mcp_response_bytes = heartbeat.mcp_response_bytes.saturating_add(response_bytes);
         heartbeat.last_tool_name = Some(tool_name.to_owned());
         heartbeat.last_activity_at = Some(timestamp.clone());
-        if ok && !matches!(tool_name, "get_pending_task" | "report_task_done") {
+        if ok
+            && !matches!(
+                tool_name,
+                "get_pending_task" | "report_task_done" | "report_task_wait"
+            )
+        {
             heartbeat
                 .first_successful_business_tool_at
                 .get_or_insert_with(|| timestamp.clone());
