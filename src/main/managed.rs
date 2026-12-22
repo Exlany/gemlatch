@@ -1115,9 +1115,6 @@ impl WorkspaceManager {
         use gemlatch::task_bus::DispatchPhase;
 
         let runtime = self.runtime.as_ref().expect("managed runtime");
-        let health = runtime
-            .worker_health_for(&lease.task_id)?
-            .filter(|health| health.task_id == lease.task_id);
         let bus = self.current_tools().task_bus();
         let snapshot = bus
             .as_ref()
@@ -1137,6 +1134,9 @@ impl WorkspaceManager {
         if lease.orphaned() && unix_now() >= recovery_deadline {
             return Ok(true);
         }
+        let health = runtime
+            .worker_health_for(&lease.task_id)?
+            .filter(|health| health.task_id == lease.task_id);
         let released_worker = lease.worker_pid.is_none()
             && snapshot
                 .as_ref()
