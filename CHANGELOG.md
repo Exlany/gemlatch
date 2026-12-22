@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## 0.8.17 (2026-12-22)
+
+- Prefix messages in an existing Gemini conversation with the configured `@AppName` as plain text, including automatic follow-ups. / 在原 Gemini 会话续接或自动追问时，直接在消息开头输入配置的 `@应用名`。
+
 ## 0.8.16 (2026-12-22)
 
 - Preserve Gemini Web replies when a formal receipt is missing, and recover the saved reply even after the tab closes. / Gemini 缺正式回执时保留网页回复，关页后也可取回。
