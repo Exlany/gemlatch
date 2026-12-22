@@ -1,5 +1,12 @@
 # Changelog / 更新说明
 
+## 0.8.16 (2026-12-22)
+
+- Preserve Gemini Web replies when a formal receipt is missing, and recover the saved reply even after the tab closes. / Gemini 缺正式回执时保留网页回复，关页后也可取回。
+- Save the original conversation binding early and reconcile terminal page slots without touching active conversations. / 尽早保存原对话绑定，安全对账终态页槽。
+- Improve Windows detached worker startup and distinguish worker exit before Send from task execution timeout. / 改进 Windows 后台启动，区分发送前进程退出和任务执行超时。
+- Allow concurrent follow-up in a fixed Gemini tab, improve quota and task visibility, and combine web and Windows notifications. / 固定标签可并发续接，完善额度和任务状态，合并网页与 Windows 通知。
+
 ## 0.8.15 (2026-12-21)
 
 - Save verified task changes before closing the exact Gemini tab, including after an approval reply. / 先保存已核实的任务改动，再关闭对应 Gemini 标签，兼容审批回显。
