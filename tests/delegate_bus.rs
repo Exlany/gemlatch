@@ -200,6 +200,7 @@ fn health_names_match_loopback_mcp_tools_for_all_startup_capabilities() {
     let delegation = [
         "get_pending_task",
         "report_task_done",
+        "report_task_wait",
         "batch_submit",
         "batch_status",
         "batch_wait",
