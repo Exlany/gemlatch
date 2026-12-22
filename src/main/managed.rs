@@ -1127,7 +1127,14 @@ impl WorkspaceManager {
             snap.task
                 .execution_deadline(original_deadline, &snap.mcp_heartbeat)
         });
-        if lease.orphaned() && unix_now() >= execution_deadline {
+        let recovery_deadline = snapshot
+            .as_ref()
+            .filter(|snap| !snap.task.status.is_terminal() && snap.task.waiting_for_resource())
+            .and_then(|snap| snap.task.reported_wait.as_ref())
+            .map_or(original_deadline, |wait| {
+                wait.execution_deadline(original_deadline)
+            });
+        if lease.orphaned() && unix_now() >= recovery_deadline {
             return Ok(true);
         }
         let released_worker = lease.worker_pid.is_none()
@@ -1150,7 +1157,7 @@ impl WorkspaceManager {
                 .is_some_and(|health| health.cancellation_unix.is_some());
             if !cancelled
                 && lease.active_root.is_dir()
-                && unix_now() < execution_deadline
+                && unix_now() < recovery_deadline
                 && let Some(snapshot) = &snapshot
                 && !snapshot.task.status.is_terminal()
                 && matches!(
